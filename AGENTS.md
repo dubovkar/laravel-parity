@@ -4,6 +4,15 @@ Proves that a route moved from Laravel PHP to another backend (Laravel Go, Larav
 HTTP) answers exactly like the original: same requests, both backends, every user profile, semantic
 JSON comparison, CI exit code.
 
+## The three packages together
+
+- [laravel-go-bridge](https://github.com/dubovkar/laravel-go-bridge) — Laravel Go next to Laravel PHP (shared session, fallback to PHP).
+- [laravel-rust-bridge](https://github.com/dubovkar/laravel-rust-bridge) — the same for Laravel Rust.
+- [laravel-parity](https://github.com/dubovkar/laravel-parity) — proves the moved route answers like PHP; CI gate.
+
+Always in this order: port behind a bridge → prove with laravel-parity (zero unexpected differences)
+→ switch the route → watch `X-Backend` for fallbacks → stop or move the next route.
+
 ## Use this tool when
 
 - You ported one route (or a few heavy routes) of a Laravel PHP app and must show it behaves the same.
