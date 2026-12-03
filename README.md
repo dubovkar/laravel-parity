@@ -104,7 +104,7 @@ A complete example is in [`testdata/example.json`](testdata/example.json).
 | `compare.unordered_paths` | Arrays compared as multisets. |
 | `compare.rewrites` | Regex replacements applied to every string value on both sides. |
 | `compare.epsilon` | Float tolerance (default exact). |
-| `known[]` | Accepted differences: `case`, `path`, `reason`. |
+| `known[]` | Accepted differences: `case`, `variant` (substring of the query, limits the entry to those requests), `path` (`*` = one level, trailing `**` = any depth), `reason`. |
 | `order` | `baseline-first` (default) or `candidate-first`. Baseline first lets the old app write session state the new one then reads. |
 | `backend_header` | Response header naming the backend that answered (counted in the summary). |
 | `timeout` | Per-request timeout, e.g. `"30s"`. |

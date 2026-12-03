@@ -246,18 +246,20 @@ func matchAny(patterns []string, path string) bool {
 	return false
 }
 
-// matchPath matches "$.a[*].b" style patterns segment by segment.
+// matchPath matches "$.a[*].b" style patterns segment by segment. "*"
+// matches one key or index; a trailing "**" matches any remaining depth
+// (including none): "$.items[*].**".
 func matchPath(pattern, path string) bool {
 	ps, xs := split(pattern), split(path)
-	if len(ps) != len(xs) {
-		return false
-	}
-	for i := range ps {
-		if ps[i] != "*" && ps[i] != xs[i] {
+	for i, p := range ps {
+		if p == "**" && i == len(ps)-1 {
+			return len(xs) >= i
+		}
+		if i >= len(xs) || (p != "*" && p != xs[i]) {
 			return false
 		}
 	}
-	return true
+	return len(ps) == len(xs)
 }
 
 func split(p string) []string {

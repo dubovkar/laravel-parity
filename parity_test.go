@@ -226,3 +226,32 @@ func TestRunSendsEncodedQuery(t *testing.T) {
 		}
 	}
 }
+
+func TestPathPatterns(t *testing.T) {
+	for _, c := range []struct {
+		pattern, path string
+		want          bool
+	}{
+		{"$.a[*].b", "$.a[3].b", true},
+		{"$.a[*].b", "$.a[3].c", false},
+		{"$.a[*].**", "$.a[3].b.c.d", true},
+		{"$.a[*].**", "$.a[3]", true},
+		{"$.a[*].**", "$.x[3].b", false},
+		{"$.a.**", "$.a", true},
+		{"$.a", "$.a.b", false},
+	} {
+		if got := matchPath(c.pattern, c.path); got != c.want {
+			t.Errorf("matchPath(%q, %q) = %v, want %v", c.pattern, c.path, got, c.want)
+		}
+	}
+}
+
+func TestKnownVariantFilter(t *testing.T) {
+	list := []Known{{Case: "c", Variant: "date=2026-06-20", Path: "$.x.**", Reason: "bug"}}
+	if _, ok := known(list, "c", "date=2026-06-20&branch_id=0", "$.x.y"); !ok {
+		t.Fatal("matching variant must be known")
+	}
+	if _, ok := known(list, "c", "date=2026-06-21", "$.x.y"); ok {
+		t.Fatal("other variants must not be masked")
+	}
+}

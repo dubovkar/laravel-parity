@@ -76,10 +76,15 @@ type Case struct {
 
 // Known is an accepted difference.
 type Known struct {
-	// Case name and Path (pattern with *) the difference occurs at.
-	Case   string `json:"case"`
-	Path   string `json:"path"`
-	Reason string `json:"reason"`
+	// Case name and Path (pattern with "*" and a trailing "**") the
+	// difference occurs at.
+	Case string `json:"case"`
+	// Variant limits the entry to requests whose query contains this text
+	// (as written in the config, before encoding), e.g. "date=2026-06-20".
+	// Empty means every variant of the case.
+	Variant string `json:"variant"`
+	Path    string `json:"path"`
+	Reason  string `json:"reason"`
 }
 
 // Duration is a time.Duration that reads "30s" style JSON strings.
@@ -260,7 +265,7 @@ func pair(ctx context.Context, client *http.Client, cfg *Config, p Profile, cook
 		return res
 	}
 	for _, d := range diffs {
-		if reason, ok := known(cfg.Known, cs.Name, d.Path); ok {
+		if reason, ok := known(cfg.Known, cs.Name, variant, d.Path); ok {
 			res.KnownReasons = append(res.KnownReasons, reason)
 			continue
 		}
@@ -305,9 +310,11 @@ func alreadyEncoded(s string) bool {
 	return err == nil && dec != s && !strings.ContainsAny(s, " +")
 }
 
-func known(list []Known, caseName, path string) (string, bool) {
+func known(list []Known, caseName, variant, path string) (string, bool) {
 	for _, k := range list {
-		if (k.Case == "" || k.Case == caseName) && (k.Path == "" || matchPath(k.Path, path)) {
+		if (k.Case == "" || k.Case == caseName) &&
+			(k.Variant == "" || strings.Contains(variant, k.Variant)) &&
+			(k.Path == "" || matchPath(k.Path, path)) {
 			return k.Reason, true
 		}
 	}

@@ -79,7 +79,7 @@ go install github.com/dubovkar/laravel-parity/cmd/parity@latest
 | Route writes data | Run each backend against its own copy of a throwaway tenant; compare responses and the changed rows; never point write cases at shared data. |
 | PHP app rate-limits (429 in the report) | Lower the number of variants per minute, or run against an environment with the limit raised for the test user. |
 | Candidate hands some requests back to PHP | Read the "candidate answered by" summary; a route is done when fallbacks are near zero. |
-| PHP is wrong and the port is right | `known` entry with a reason + report it to the user. |
+| PHP is wrong and the port is right | `known` entry with a reason + report it to the user. Scope it with `variant` (the exact request) and a path like `$.items[*].**`, never the whole case. |
 
 ## Rules
 
