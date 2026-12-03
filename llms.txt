@@ -1,0 +1,18 @@
+# laravel-parity
+
+> Prove a route moved from Laravel PHP to Laravel Go, Laravel Rust or any HTTP backend answers exactly like the original: replay the same requests as several users against both backends, compare JSON semantically, and fail CI on differences.
+
+Use it after porting one heavy route or a whole API, as a regression gate while both backends run. Differences are reported by JSON path; known baseline bugs can be recorded with a reason.
+
+## Docs
+
+- [AGENTS.md](https://github.com/dubovkar/laravel-parity/blob/main/AGENTS.md): procedure, config schema, decision table and rules for AI agents
+- [README.md](https://github.com/dubovkar/laravel-parity/blob/main/README.md): overview and configuration reference
+- [docs/DESIGN.md](https://github.com/dubovkar/laravel-parity/blob/main/docs/DESIGN.md): comparison rules and design
+- [testdata/example.json](https://github.com/dubovkar/laravel-parity/blob/main/testdata/example.json): complete example config
+
+## Optional
+
+- [diff.go](https://github.com/dubovkar/laravel-parity/blob/main/diff.go): semantic JSON comparison
+- [run.go](https://github.com/dubovkar/laravel-parity/blob/main/run.go): config, profiles, runner, report
+- [laravel-go-bridge](https://github.com/dubovkar/laravel-go-bridge): run Laravel PHP and Laravel Go side by side

@@ -1,8 +1,8 @@
 # laravel-parity
 
 **Prove that a ported endpoint behaves exactly like the original.** parity replays the same requests
-against two backends — the Laravel PHP app you are leaving and the new one (Laravel Go, Laravel Rust,
-or anything that speaks HTTP) — as several users and tenants, compares the JSON responses
+against two backends — the Laravel PHP app and the new code for the same routes (Laravel Go, Laravel
+Rust, or anything that speaks HTTP), whether you move the whole app or only its heaviest routes — as several users and tenants, compares the JSON responses
 semantically, and fails your CI when they differ.
 
 > **Work in progress — not ready for production.** Configuration format may change before 0.1.
@@ -108,6 +108,11 @@ A complete example is in [`testdata/example.json`](testdata/example.json).
 | `order` | `baseline-first` (default) or `candidate-first`. Baseline first lets the old app write session state the new one then reads. |
 | `backend_header` | Response header naming the backend that answered (counted in the summary). |
 | `timeout` | Per-request timeout, e.g. `"30s"`. |
+
+## For AI agents
+
+Follow [AGENTS.md](AGENTS.md) (procedure, schema, decision table, rules); [llms.txt](llms.txt) is the
+machine-readable index.
 
 ## Library use
 
