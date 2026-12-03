@@ -188,3 +188,41 @@ func writeTemp(t *testing.T, s string) string {
 	os.WriteFile(p, []byte(s), 0o600)
 	return p
 }
+
+func TestEncodeQuery(t *testing.T) {
+	for in, want := range map[string]string{
+		"q=ан":                 "q=%D0%B0%D0%BD",
+		"q=ан  петр":           "q=%D0%B0%D0%BD++%D0%BF%D0%B5%D1%82%D1%80",
+		"q=+38 (050)":          "q=%2B38+%28050%29",
+		"q=0 ан&active_only=1": "q=0+%D0%B0%D0%BD&active_only=1",
+		"q=":                   "q=",
+		"flag":                 "flag",
+		"q=%D0%B0%D0%BD":       "q=%D0%B0%D0%BD", // already encoded
+		"month=2026-09":        "month=2026-09",
+	} {
+		if got := EncodeQuery(in); got != want {
+			t.Errorf("EncodeQuery(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestRunSendsEncodedQuery(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.URL.Query().Get("q"))
+		w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	cfg := &Config{Baseline: Target{URL: srv.URL}, Candidate: Target{URL: srv.URL},
+		Cases: []Case{{Name: "c", Path: "/x", Variants: []string{"q=ан  петр", "q=+38 (050)"}}}}
+	rep, err := Run(context.Background(), cfg)
+	if err != nil || !rep.OK() {
+		t.Fatalf("run: %v %+v", err, rep)
+	}
+	want := []string{"ан  петр", "ан  петр", "+38 (050)", "+38 (050)"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("server saw %q, want %q", got, want)
+		}
+	}
+}

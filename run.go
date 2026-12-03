@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -203,7 +204,7 @@ func pair(ctx context.Context, client *http.Client, cfg *Config, p Profile, cook
 		if strings.Contains(path, "?") {
 			sep = "&"
 		}
-		path += sep + variant
+		path += sep + EncodeQuery(variant)
 	}
 	res := Result{Case: cs.Name, Profile: p.Name, Method: method, URL: path}
 	type out struct {
@@ -266,6 +267,42 @@ func pair(ctx context.Context, client *http.Client, cfg *Config, p Profile, cook
 		res.Differences = append(res.Differences, d)
 	}
 	return res
+}
+
+// EncodeQuery percent-encodes a human-written query variant such as
+// "q=ан  петр&active_only=1": pairs are split on "&" and the first "=",
+// and each key and value is encoded, so spaces, "+", non-ASCII text and
+// other reserved characters reach the server exactly as written ("+" stays
+// a literal plus). Values that are already percent-encoded are kept as is.
+func EncodeQuery(variant string) string {
+	parts := strings.Split(variant, "&")
+	for i, p := range parts {
+		k, v, hasValue := strings.Cut(p, "=")
+		k, v = encodeComponent(k), encodeComponent(v)
+		if hasValue {
+			parts[i] = k + "=" + v
+		} else {
+			parts[i] = k
+		}
+	}
+	return strings.Join(parts, "&")
+}
+
+func encodeComponent(s string) string {
+	if alreadyEncoded(s) {
+		return s
+	}
+	return url.QueryEscape(s)
+}
+
+// alreadyEncoded reports whether s contains a valid %XX escape and no
+// characters that would need encoding, i.e. the author encoded it.
+func alreadyEncoded(s string) bool {
+	if !strings.Contains(s, "%") {
+		return false
+	}
+	dec, err := url.QueryUnescape(s)
+	return err == nil && dec != s && !strings.ContainsAny(s, " +")
 }
 
 func known(list []Known, caseName, path string) (string, bool) {
