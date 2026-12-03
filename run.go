@@ -1,0 +1,344 @@
+package parity
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Config describes a parity run. It is usually loaded from a JSON file.
+type Config struct {
+	// Baseline is the reference backend (the Laravel PHP app).
+	Baseline Target `json:"baseline"`
+	// Candidate is the backend under test (the Laravel Go app).
+	Candidate Target `json:"candidate"`
+	// Headers are sent with every request (e.g. Accept: application/json).
+	Headers map[string]string `json:"headers"`
+	// Profiles are identities to replay the cases as (users, roles, tenants).
+	Profiles []Profile `json:"profiles"`
+	// Cases are the requests to compare.
+	Cases []Case `json:"cases"`
+	// Compare controls the JSON comparison.
+	Compare Options `json:"compare"`
+	// Known lists accepted differences (for example a bug in the baseline
+	// that the candidate deliberately fixes). They are reported, not failed.
+	Known []Known `json:"known"`
+	// Order is "baseline-first" (default) or "candidate-first". Baseline
+	// first matters when the baseline may write state the candidate reads,
+	// such as a value remembered in the session.
+	Order string `json:"order"`
+	// BackendHeader is a response header naming the backend that answered
+	// (laravel-go-bridge sets X-Backend). Used to count fallbacks.
+	BackendHeader string `json:"backend_header"`
+	// Timeout per request (default 30s).
+	Timeout Duration `json:"timeout"`
+}
+
+// Target is a backend base URL.
+type Target struct {
+	URL string `json:"url"`
+}
+
+// Profile is an identity: host (tenant), cookies and headers.
+type Profile struct {
+	Name string `json:"name"`
+	// Host is sent as the Host header (e.g. "acme.localhost"), so both
+	// backends resolve the same tenant.
+	Host    string            `json:"host"`
+	Headers map[string]string `json:"headers"`
+	Cookies map[string]string `json:"cookies"`
+	// CookieJar is a Netscape cookie file (curl -c) to read cookies from.
+	CookieJar string `json:"cookie_jar"`
+}
+
+// Case is one request, optionally expanded over several query variants.
+type Case struct {
+	Name   string `json:"name"`
+	Method string `json:"method"`
+	Path   string `json:"path"`
+	// Variants are query strings appended to Path, e.g. ["q=ab", "q=380"].
+	// Empty means one request with no extra query.
+	Variants []string `json:"variants"`
+	Body     string   `json:"body"`
+	// Profiles restricts the case to these profile names (empty = all).
+	Profiles []string `json:"profiles"`
+	// Compare overrides the global options for this case (merged).
+	Compare *Options `json:"compare"`
+}
+
+// Known is an accepted difference.
+type Known struct {
+	// Case name and Path (pattern with *) the difference occurs at.
+	Case   string `json:"case"`
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+// Duration is a time.Duration that reads "30s" style JSON strings.
+type Duration struct{ time.Duration }
+
+func (d *Duration) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return err
+	}
+	v, err := time.ParseDuration(s)
+	d.Duration = v
+	return err
+}
+
+// Result is the outcome of one request pair.
+type Result struct {
+	Case            string       `json:"case"`
+	Profile         string       `json:"profile"`
+	Method          string       `json:"method"`
+	URL             string       `json:"url"`
+	BaselineStatus  int          `json:"baseline_status"`
+	CandidateStatus int          `json:"candidate_status"`
+	CandidateBy     string       `json:"candidate_backend,omitempty"`
+	Differences     []Difference `json:"differences,omitempty"`
+	KnownReasons    []string     `json:"known_reasons,omitempty"`
+	Error           string       `json:"error,omitempty"`
+}
+
+// Passed reports whether the pair matched (known differences allowed).
+func (r Result) Passed() bool {
+	return r.Error == "" && r.BaselineStatus == r.CandidateStatus && len(r.Differences) == 0
+}
+
+// Report summarises a run.
+type Report struct {
+	Results  []Result       `json:"results"`
+	Total    int            `json:"total"`
+	Passed   int            `json:"passed"`
+	Failed   int            `json:"failed"`
+	Known    int            `json:"known"`
+	Backends map[string]int `json:"candidate_backends,omitempty"`
+}
+
+// OK reports whether the run has no failures.
+func (r Report) OK() bool { return r.Failed == 0 }
+
+// LoadConfig reads a JSON config file.
+func LoadConfig(path string) (*Config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var c Config
+	dec := json.NewDecoder(strings.NewReader(string(b)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		return nil, fmt.Errorf("parity: %s: %w", path, err)
+	}
+	return &c, nil
+}
+
+// Run executes every case for every matching profile against both targets.
+func Run(ctx context.Context, cfg *Config) (*Report, error) {
+	if cfg.Baseline.URL == "" || cfg.Candidate.URL == "" {
+		return nil, fmt.Errorf("parity: baseline.url and candidate.url are required")
+	}
+	if len(cfg.Profiles) == 0 {
+		cfg.Profiles = []Profile{{Name: "anonymous"}}
+	}
+	timeout := cfg.Timeout.Duration
+	if timeout == 0 {
+		timeout = 30 * time.Second
+	}
+	client := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	rep := &Report{Backends: map[string]int{}}
+	for _, p := range cfg.Profiles {
+		cookies, err := profileCookies(p)
+		if err != nil {
+			return nil, err
+		}
+		for _, cs := range cfg.Cases {
+			if len(cs.Profiles) > 0 && !contains(cs.Profiles, p.Name) {
+				continue
+			}
+			variants := cs.Variants
+			if len(variants) == 0 {
+				variants = []string{""}
+			}
+			opts := merge(cfg.Compare, cs.Compare)
+			for _, v := range variants {
+				res := pair(ctx, client, cfg, p, cookies, cs, v, opts)
+				rep.Results = append(rep.Results, res)
+				rep.Total++
+				if cfg.BackendHeader != "" && res.CandidateBy != "" {
+					rep.Backends[res.CandidateBy]++
+				}
+				switch {
+				case res.Passed() && len(res.KnownReasons) > 0:
+					rep.Passed++
+					rep.Known++
+				case res.Passed():
+					rep.Passed++
+				default:
+					rep.Failed++
+				}
+			}
+		}
+	}
+	return rep, nil
+}
+
+func pair(ctx context.Context, client *http.Client, cfg *Config, p Profile, cookies map[string]string, cs Case, variant string, opts Options) Result {
+	method := cs.Method
+	if method == "" {
+		method = http.MethodGet
+	}
+	path := cs.Path
+	if variant != "" {
+		sep := "?"
+		if strings.Contains(path, "?") {
+			sep = "&"
+		}
+		path += sep + variant
+	}
+	res := Result{Case: cs.Name, Profile: p.Name, Method: method, URL: path}
+	type out struct {
+		status  int
+		body    []byte
+		backend string
+		err     error
+	}
+	call := func(base string) out {
+		req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(base, "/")+path, strings.NewReader(cs.Body))
+		if err != nil {
+			return out{err: err}
+		}
+		for k, v := range cfg.Headers {
+			req.Header.Set(k, v)
+		}
+		for k, v := range p.Headers {
+			req.Header.Set(k, v)
+		}
+		if p.Host != "" {
+			req.Host = p.Host
+		}
+		names := make([]string, 0, len(cookies))
+		for k := range cookies {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		for _, k := range names {
+			req.AddCookie(&http.Cookie{Name: k, Value: cookies[k]})
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return out{err: err}
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		return out{status: resp.StatusCode, body: b, backend: resp.Header.Get(cfg.BackendHeader), err: err}
+	}
+	var a, b out
+	if cfg.Order == "candidate-first" {
+		b, a = call(cfg.Candidate.URL), call(cfg.Baseline.URL)
+	} else {
+		a, b = call(cfg.Baseline.URL), call(cfg.Candidate.URL)
+	}
+	res.BaselineStatus, res.CandidateStatus, res.CandidateBy = a.status, b.status, b.backend
+	if a.err != nil || b.err != nil {
+		res.Error = fmt.Sprintf("baseline: %v; candidate: %v", a.err, b.err)
+		return res
+	}
+	diffs, err := Compare(a.body, b.body, opts)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	for _, d := range diffs {
+		if reason, ok := known(cfg.Known, cs.Name, d.Path); ok {
+			res.KnownReasons = append(res.KnownReasons, reason)
+			continue
+		}
+		res.Differences = append(res.Differences, d)
+	}
+	return res
+}
+
+func known(list []Known, caseName, path string) (string, bool) {
+	for _, k := range list {
+		if (k.Case == "" || k.Case == caseName) && (k.Path == "" || matchPath(k.Path, path)) {
+			return k.Reason, true
+		}
+	}
+	return "", false
+}
+
+func merge(base Options, over *Options) Options {
+	if over == nil {
+		return base
+	}
+	m := base
+	m.IgnorePaths = append(append([]string{}, base.IgnorePaths...), over.IgnorePaths...)
+	m.UnorderedPaths = append(append([]string{}, base.UnorderedPaths...), over.UnorderedPaths...)
+	m.Rewrites = append(append([]Rewrite{}, base.Rewrites...), over.Rewrites...)
+	if over.Epsilon != 0 {
+		m.Epsilon = over.Epsilon
+	}
+	return m
+}
+
+func profileCookies(p Profile) (map[string]string, error) {
+	out := map[string]string{}
+	if p.CookieJar != "" {
+		f, err := os.Open(p.CookieJar)
+		if err != nil {
+			return nil, fmt.Errorf("parity: profile %s: %w", p.Name, err)
+		}
+		defer f.Close()
+		jar, err := ParseCookieJar(f)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range jar {
+			out[k] = v
+		}
+	}
+	for k, v := range p.Cookies {
+		out[k] = v
+	}
+	return out, nil
+}
+
+// ParseCookieJar reads a Netscape cookie file (as written by curl -c),
+// including "#HttpOnly_" lines. Later entries win.
+func ParseCookieJar(r io.Reader) (map[string]string, error) {
+	out := map[string]string{}
+	sc := bufio.NewScanner(r)
+	for sc.Scan() {
+		line := sc.Text()
+		line = strings.TrimPrefix(line, "#HttpOnly_")
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.Split(line, "\t")
+		if len(f) < 7 {
+			continue
+		}
+		out[f[5]] = f[6] // sent exactly as stored, like curl -b
+
+	}
+	return out, sc.Err()
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}

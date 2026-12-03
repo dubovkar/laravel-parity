@@ -1,0 +1,29 @@
+{
+  "baseline":  { "url": "http://127.0.0.1:8000" },
+  "candidate": { "url": "http://127.0.0.1:8080" },
+  "headers": { "Accept": "application/json" },
+  "backend_header": "X-Backend",
+  "order": "baseline-first",
+  "timeout": "30s",
+  "profiles": [
+    { "name": "owner",  "host": "acme.localhost", "cookie_jar": "jars/owner.txt" },
+    { "name": "doctor", "host": "acme.localhost", "cookie_jar": "jars/doctor.txt" }
+  ],
+  "compare": {
+    "rewrites": [ { "pattern": "http://acme\\.localhost(:\\d+)?", "replace": "http://acme.localhost" } ],
+    "ignore_paths": [ "$.today" ]
+  },
+  "cases": [
+    { "name": "patient search", "path": "/api/patients/search",
+      "variants": ["q=an", "q=380", "q=0 an", "patient_id=42", "patient_id=abc&q=an", "q="] },
+    { "name": "month overview", "path": "/api/calendar/month",
+      "variants": ["month=2026-09", "month=2026-13", "month=2026-09&branch_id=0"] },
+    { "name": "day schedule", "path": "/api/calendar/data", "profiles": ["owner"],
+      "variants": ["date=2026-09-15&view_mode=rooms", "date=2026-09-15&view_mode=doctors"],
+      "compare": { "unordered_paths": ["$.rooms[*].appointments[*].appointment.patient.tags"] } }
+  ],
+  "known": [
+    { "case": "day schedule", "path": "$.doctors[*].appointments[*].appointment.appointment_date",
+      "reason": "baseline bug: grouping by start time drops an appointment" }
+  ]
+}
