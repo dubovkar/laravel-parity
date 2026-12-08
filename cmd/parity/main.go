@@ -41,6 +41,13 @@ func main() {
 			if r.Error != "" {
 				fmt.Printf("      error: %s\n", r.Error)
 			}
+			if r.BackendMismatch {
+				got := r.CandidateBy
+				if got == "" {
+					got = "no backend header"
+				}
+				fmt.Printf("      backend: expected %s, got %s\n", r.ExpectedBackend, got)
+			}
 			for _, d := range r.Differences {
 				fmt.Printf("      %s\n", d)
 			}
@@ -51,6 +58,9 @@ func main() {
 		}
 	}
 	fmt.Printf("\n%d requests: %d passed (%d with known differences), %d failed\n", rep.Total, rep.Passed, rep.Known, rep.Failed)
+	if rep.BackendMismatches > 0 {
+		fmt.Printf("%d answered by an unexpected backend\n", rep.BackendMismatches)
+	}
 	if len(rep.Backends) > 0 {
 		keys := make([]string, 0, len(rep.Backends))
 		for k := range rep.Backends {

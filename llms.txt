@@ -2,7 +2,7 @@
 
 > Prove a route moved from Laravel PHP to Laravel Go, Laravel Rust or any HTTP backend answers exactly like the original: replay the same requests as several users against both backends, compare JSON semantically, and fail CI on differences.
 
-Use it after porting one heavy route or a whole API, as a regression gate while both backends run. Differences are reported by JSON path; known baseline bugs can be recorded with a reason.
+Use it after porting one heavy route or a whole API, as a regression gate while both backends run. Differences are reported by JSON path; known baseline bugs can be recorded with a reason. With `expect_backend` (per run, case or variant) a request also fails when the wrong backend answered it, e.g. a silent fallback to PHP on a migrated route.
 
 ## Docs
 

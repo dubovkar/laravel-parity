@@ -3,6 +3,7 @@
   "candidate": { "url": "http://127.0.0.1:8080" },
   "headers": { "Accept": "application/json" },
   "backend_header": "X-Backend",
+  "expect_backend": "go",
   "order": "baseline-first",
   "timeout": "30s",
   "profiles": [
@@ -15,7 +16,8 @@
   },
   "cases": [
     { "name": "patient search", "path": "/api/patients/search",
-      "variants": ["q=an", "q=380", "q=0 an", "patient_id=42", "patient_id=abc&q=an", "q="] },
+      "variants": ["q=an", "q=380", "q=0 an", "patient_id=42", "patient_id=abc&q=an", "q="],
+      "expect_backend_variants": { "patient_id=abc&q=an": "php" } },
     { "name": "month overview", "path": "/api/calendar/month",
       "variants": ["month=2026-09", "month=2026-13", "month=2026-09&branch_id=0"] },
     { "name": "day schedule", "path": "/api/calendar/data", "profiles": ["owner"],

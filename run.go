@@ -36,8 +36,13 @@ type Config struct {
 	// such as a value remembered in the session.
 	Order string `json:"order"`
 	// BackendHeader is a response header naming the backend that answered
-	// (laravel-go-bridge sets X-Backend). Used to count fallbacks.
+	// (laravel-go-bridge sets X-Backend). Used to count fallbacks and to
+	// check ExpectBackend.
 	BackendHeader string `json:"backend_header"`
+	// ExpectBackend is the backend every candidate response must come from
+	// unless a case or variant says otherwise, e.g. "go". Empty means no
+	// check. See BackendMatches for how values are compared.
+	ExpectBackend string `json:"expect_backend"`
 	// Timeout per request (default 30s).
 	Timeout Duration `json:"timeout"`
 }
@@ -72,6 +77,14 @@ type Case struct {
 	Profiles []string `json:"profiles"`
 	// Compare overrides the global options for this case (merged).
 	Compare *Options `json:"compare"`
+	// ExpectBackend overrides Config.ExpectBackend for this case: "go" for a
+	// migrated route, "php" for one that must still be served by PHP.
+	ExpectBackend string `json:"expect_backend"`
+	// ExpectBackendVariants overrides the expectation per variant, keyed by
+	// the variant exactly as written in Variants (use "" for the request
+	// without a query) — for requests the new backend deliberately hands
+	// back, such as a filter it does not support yet.
+	ExpectBackendVariants map[string]string `json:"expect_backend_variants"`
 }
 
 // Known is an accepted difference.
@@ -102,31 +115,65 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 
 // Result is the outcome of one request pair.
 type Result struct {
-	Case            string       `json:"case"`
-	Profile         string       `json:"profile"`
-	Method          string       `json:"method"`
-	URL             string       `json:"url"`
-	BaselineStatus  int          `json:"baseline_status"`
-	CandidateStatus int          `json:"candidate_status"`
-	CandidateBy     string       `json:"candidate_backend,omitempty"`
+	Case            string `json:"case"`
+	Profile         string `json:"profile"`
+	Method          string `json:"method"`
+	URL             string `json:"url"`
+	BaselineStatus  int    `json:"baseline_status"`
+	CandidateStatus int    `json:"candidate_status"`
+	CandidateBy     string `json:"candidate_backend,omitempty"`
+	// ExpectedBackend is the backend the candidate response had to come
+	// from; BackendMismatch is set when it came from another one.
+	ExpectedBackend string       `json:"expected_backend,omitempty"`
+	BackendMismatch bool         `json:"backend_mismatch,omitempty"`
 	Differences     []Difference `json:"differences,omitempty"`
 	KnownReasons    []string     `json:"known_reasons,omitempty"`
 	Error           string       `json:"error,omitempty"`
 }
 
-// Passed reports whether the pair matched (known differences allowed).
+// Passed reports whether the pair matched (known differences allowed) and
+// the candidate answered from the expected backend.
 func (r Result) Passed() bool {
-	return r.Error == "" && r.BaselineStatus == r.CandidateStatus && len(r.Differences) == 0
+	return r.Error == "" && r.BaselineStatus == r.CandidateStatus && len(r.Differences) == 0 && !r.BackendMismatch
+}
+
+// BackendMatches reports whether a backend header value satisfies an
+// expectation. The comparison is by backend name — the text before " (" —
+// so "php" accepts "php" and "php (fallback: unsupported filter)", and "go"
+// accepts "go (fallback refused)". An expectation that itself contains a
+// parenthesised detail must match the header exactly. Case is ignored.
+func BackendMatches(expected, got string) bool {
+	expected, got = strings.TrimSpace(expected), strings.TrimSpace(got)
+	if strings.Contains(expected, "(") {
+		return strings.EqualFold(expected, got)
+	}
+	name, _, _ := strings.Cut(got, " (")
+	return strings.EqualFold(expected, strings.TrimSpace(name))
+}
+
+// expectedBackend resolves the expectation for one request: variant, then
+// case, then config.
+func expectedBackend(cfg *Config, cs Case, variant string) string {
+	if b, ok := cs.ExpectBackendVariants[variant]; ok {
+		return b
+	}
+	if cs.ExpectBackend != "" {
+		return cs.ExpectBackend
+	}
+	return cfg.ExpectBackend
 }
 
 // Report summarises a run.
 type Report struct {
-	Results  []Result       `json:"results"`
-	Total    int            `json:"total"`
-	Passed   int            `json:"passed"`
-	Failed   int            `json:"failed"`
-	Known    int            `json:"known"`
-	Backends map[string]int `json:"candidate_backends,omitempty"`
+	Results []Result `json:"results"`
+	Total   int      `json:"total"`
+	Passed  int      `json:"passed"`
+	Failed  int      `json:"failed"`
+	Known   int      `json:"known"`
+	// BackendMismatches counts requests the candidate answered from another
+	// backend than expected (they are also counted in Failed).
+	BackendMismatches int            `json:"backend_mismatches"`
+	Backends          map[string]int `json:"candidate_backends,omitempty"`
 }
 
 // OK reports whether the run has no failures.
@@ -151,6 +198,9 @@ func LoadConfig(path string) (*Config, error) {
 func Run(ctx context.Context, cfg *Config) (*Report, error) {
 	if cfg.Baseline.URL == "" || cfg.Candidate.URL == "" {
 		return nil, fmt.Errorf("parity: baseline.url and candidate.url are required")
+	}
+	if err := checkExpectations(cfg); err != nil {
+		return nil, err
 	}
 	if len(cfg.Profiles) == 0 {
 		cfg.Profiles = []Profile{{Name: "anonymous"}}
@@ -180,6 +230,9 @@ func Run(ctx context.Context, cfg *Config) (*Report, error) {
 				res := pair(ctx, client, cfg, p, cookies, cs, v, opts)
 				rep.Results = append(rep.Results, res)
 				rep.Total++
+				if res.BackendMismatch {
+					rep.BackendMismatches++
+				}
 				if cfg.BackendHeader != "" && res.CandidateBy != "" {
 					rep.Backends[res.CandidateBy]++
 				}
@@ -255,6 +308,10 @@ func pair(ctx context.Context, client *http.Client, cfg *Config, p Profile, cook
 		a, b = call(cfg.Baseline.URL), call(cfg.Candidate.URL)
 	}
 	res.BaselineStatus, res.CandidateStatus, res.CandidateBy = a.status, b.status, b.backend
+	if want := expectedBackend(cfg, cs, variant); want != "" && b.err == nil {
+		res.ExpectedBackend = want
+		res.BackendMismatch = !BackendMatches(want, b.backend)
+	}
 	if a.err != nil || b.err != nil {
 		res.Error = fmt.Sprintf("baseline: %v; candidate: %v", a.err, b.err)
 		return res
@@ -308,6 +365,28 @@ func alreadyEncoded(s string) bool {
 	}
 	dec, err := url.QueryUnescape(s)
 	return err == nil && dec != s && !strings.ContainsAny(s, " +")
+}
+
+// checkExpectations rejects configs whose backend expectations can never be
+// checked: no backend_header, or a variant key that is not one of the
+// case's variants (a typo would otherwise silently disable the override).
+func checkExpectations(cfg *Config) error {
+	uses := cfg.ExpectBackend != ""
+	for _, cs := range cfg.Cases {
+		if cs.ExpectBackend != "" || len(cs.ExpectBackendVariants) > 0 {
+			uses = true
+		}
+		for v := range cs.ExpectBackendVariants {
+			if (len(cs.Variants) == 0 && v == "") || contains(cs.Variants, v) {
+				continue
+			}
+			return fmt.Errorf("parity: case %q: expect_backend_variants key %q is not one of its variants", cs.Name, v)
+		}
+	}
+	if uses && cfg.BackendHeader == "" {
+		return fmt.Errorf("parity: expect_backend needs backend_header (e.g. \"X-Backend\")")
+	}
+	return nil
 }
 
 func known(list []Known, caseName, variant, path string) (string, bool) {

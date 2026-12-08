@@ -255,3 +255,135 @@ func TestKnownVariantFilter(t *testing.T) {
 		t.Fatal("other variants must not be masked")
 	}
 }
+
+func TestBackendMatches(t *testing.T) {
+	cases := []struct {
+		want, got string
+		ok        bool
+	}{
+		{"go", "go", true},
+		{"go", "Go", true},
+		{"go", "go (fallback refused)", true},
+		{"go", "php", false},
+		{"go", "php (fallback: session-write)", false},
+		{"go", "", false},
+		{"php", "php", true},
+		{"php", "php (fallback: unsupported filter)", true},
+		{"php", "go", false},
+		{"php", "phpx", false},
+		{"php (fallback: unsupported filter)", "php (fallback: unsupported filter)", true},
+		{"php (fallback: unsupported filter)", "php (fallback: session-write)", false},
+		{"php (fallback: unsupported filter)", "php", false},
+	}
+	for _, c := range cases {
+		if got := BackendMatches(c.want, c.got); got != c.ok {
+			t.Errorf("BackendMatches(%q, %q) = %v, want %v", c.want, c.got, got, c.ok)
+		}
+	}
+}
+
+// The candidate answers the same body either way, so only the backend check
+// can tell a migrated route from one PHP still serves.
+func TestRunExpectBackend(t *testing.T) {
+	body := `{"ok":true}`
+	php := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(body))
+	}))
+	defer php.Close()
+	cand := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/legacy":
+			w.Header().Set("X-Backend", "php")
+		case r.URL.Query().Get("filter") == "tags":
+			w.Header().Set("X-Backend", "php (fallback: unsupported filter)")
+		case r.URL.Path == "/silent":
+			// no header: the request never reached the bridge
+		case r.URL.Query().Get("q") == "slip":
+			w.Header().Set("X-Backend", "php (fallback: session-write)")
+		default:
+			w.Header().Set("X-Backend", "go")
+		}
+		w.Write([]byte(body))
+	}))
+	defer cand.Close()
+
+	cfg := &Config{
+		Baseline:      Target{URL: php.URL},
+		Candidate:     Target{URL: cand.URL},
+		BackendHeader: "X-Backend",
+		ExpectBackend: "go",
+		Cases: []Case{
+			{Name: "search", Path: "/search", Variants: []string{"q=an", "q=slip", "filter=tags"},
+				ExpectBackendVariants: map[string]string{"filter=tags": "php"}},
+			{Name: "legacy", Path: "/legacy", ExpectBackend: "php"},
+			{Name: "silent", Path: "/silent"},
+		},
+	}
+	rep, err := Run(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]struct {
+		expected string
+		mismatch bool
+	}{
+		"/search?q=an":        {"go", false},
+		"/search?q=slip":      {"go", true},   // fell back although it should not
+		"/search?filter=tags": {"php", false}, // deliberate fallback
+		"/legacy":             {"php", false}, // still on PHP on purpose
+		"/silent":             {"go", true},   // no header at all
+	}
+	for _, r := range rep.Results {
+		w, ok := want[r.URL]
+		if !ok {
+			t.Fatalf("unexpected request %s", r.URL)
+		}
+		if r.ExpectedBackend != w.expected || r.BackendMismatch != w.mismatch || r.Passed() == w.mismatch {
+			t.Errorf("%s: expected=%q mismatch=%v passed=%v, want expected=%q mismatch=%v",
+				r.URL, r.ExpectedBackend, r.BackendMismatch, r.Passed(), w.expected, w.mismatch)
+		}
+	}
+	if rep.Total != 5 || rep.Failed != 2 || rep.BackendMismatches != 2 || rep.OK() {
+		t.Fatalf("report: total=%d failed=%d mismatches=%d", rep.Total, rep.Failed, rep.BackendMismatches)
+	}
+}
+
+func TestRunWithoutExpectationIgnoresBackend(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Backend", "php (fallback: whatever)")
+		w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	rep, err := Run(context.Background(), &Config{
+		Baseline: Target{URL: srv.URL}, Candidate: Target{URL: srv.URL},
+		BackendHeader: "X-Backend", Cases: []Case{{Name: "a", Path: "/a"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.OK() || rep.BackendMismatches != 0 || rep.Results[0].ExpectedBackend != "" {
+		t.Fatalf("expected no backend check: %+v", rep.Results[0])
+	}
+}
+
+func TestExpectBackendConfigErrors(t *testing.T) {
+	base := func() *Config {
+		return &Config{Baseline: Target{URL: "http://a"}, Candidate: Target{URL: "http://b"}, BackendHeader: "X-Backend"}
+	}
+	c := base()
+	c.BackendHeader = ""
+	c.Cases = []Case{{Name: "a", Path: "/a", ExpectBackend: "go"}}
+	if _, err := Run(context.Background(), c); err == nil || !strings.Contains(err.Error(), "backend_header") {
+		t.Fatalf("missing backend_header: %v", err)
+	}
+	c = base()
+	c.Cases = []Case{{Name: "a", Path: "/a", Variants: []string{"q=1"}, ExpectBackendVariants: map[string]string{"q=2": "php"}}}
+	if _, err := Run(context.Background(), c); err == nil || !strings.Contains(err.Error(), `"q=2"`) {
+		t.Fatalf("unknown variant key: %v", err)
+	}
+	c = base()
+	c.Cases = []Case{{Name: "a", Path: "/a", ExpectBackendVariants: map[string]string{"": "php"}}}
+	if err := checkExpectations(c); err != nil {
+		t.Fatalf("empty key for a case without variants must be accepted: %v", err)
+	}
+}
