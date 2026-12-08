@@ -29,6 +29,10 @@ parity turns that check into a repeatable test:
 - **Fallback visibility.** With [laravel-go-bridge](https://github.com/dubovkar/laravel-go-bridge)
   the candidate tells which side answered (`X-Backend`); parity counts how many requests the new
   backend really served and how many it handed back to PHP.
+- **Proves who answered, not only what.** A response identical to PHP's passes even when PHP served
+  it — e.g. the bridge fell back silently. Set `expect_backend` (per run, case or variant) and the
+  request fails unless the expected side answered: `go` for a migrated route, `php` for a deliberate
+  fallback.
 - **CI gate.** Exit code 1 on any unexpected difference.
 
 It was built while migrating a production multi-tenant SaaS from Laravel PHP to Laravel Go: three
@@ -83,6 +87,7 @@ Requires Go 1.22+ to build. The backends can be written in anything.
   "candidate": { "url": "http://127.0.0.1:8080" },
   "headers": { "Accept": "application/json" },
   "backend_header": "X-Backend",
+  "expect_backend": "go",
   "profiles": [
     { "name": "owner",  "host": "acme.localhost", "cookie_jar": "jars/owner.txt" },
     { "name": "doctor", "host": "acme.localhost", "cookie_jar": "jars/doctor.txt" }
@@ -93,7 +98,9 @@ Requires Go 1.22+ to build. The backends can be written in anything.
   },
   "cases": [
     { "name": "patient search", "path": "/api/patients/search",
-      "variants": ["q=an", "q=380", "q=0 an", "patient_id=42", "q="] }
+      "variants": ["q=an", "q=380", "q=0 an", "patient_id=42", "q="],
+      "expect_backend_variants": { "patient_id=42": "php" } },
+    { "name": "invoices", "path": "/api/invoices", "expect_backend": "php" }
   ],
   "known": [
     { "case": "patient search", "path": "$[*].legacy_field", "reason": "removed on purpose" }
@@ -135,6 +142,7 @@ A complete example is in [`testdata/example.json`](testdata/example.json).
 | `known[]` | Accepted differences: `case`, `variant` (substring of the query, limits the entry to those requests), `path` (`*` = one level, trailing `**` = any depth), `reason`. |
 | `order` | `baseline-first` (default) or `candidate-first`. Baseline first lets the old app write session state the new one then reads. |
 | `backend_header` | Response header naming the backend that answered (counted in the summary). |
+| `expect_backend` | Backend every candidate response must come from, e.g. `go`; a request answered by another one fails. Overridden per case (`cases[].expect_backend`) and per variant (`cases[].expect_backend_variants`, keyed by the variant exactly as written; `""` for a case without variants). Compared by name — the text before ` (` — so `php` accepts `php (fallback: …)` and `go` accepts `go (fallback refused)`; write the full value, e.g. `php (fallback: unsupported filter)`, to require that exact reason. Needs `backend_header`. |
 | `timeout` | Per-request timeout, e.g. `"30s"`. |
 
 ## For AI agents
